@@ -21,7 +21,7 @@ pub const SYS_LINKAT_NR: u64 = 265;
 // These are all the calls that the fs-namespace grate cares about. All of the
 // following calls from the program go through the grate, whether or not a
 // clamped grate handles them.
-pub const FS_CALLS: [u64; 57] = [
+pub const FS_CALLS: [u64; 60] = [
     SYS_OPEN,
     SYS_OPENAT,
     SYS_XSTAT,
@@ -31,8 +31,11 @@ pub const FS_CALLS: [u64; 57] = [
     SYS_LINK,
     SYS_LINKAT_NR,
     SYS_MKDIR,
+    SYS_MKDIRAT,
     SYS_RMDIR,
     SYS_RENAME,
+    SYS_RENAMEAT,
+    SYS_RENAMEAT2,
     SYS_TRUNCATE,
     SYS_CHMOD,
     SYS_CHOWN,

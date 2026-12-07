@@ -1,5 +1,5 @@
 use crate::helpers;
-use grate_rs::constants::error::{EBADF, EINVAL, EMFILE};
+use grate_rs::constants::error::{EBADF, EFAULT, EINVAL, EMFILE, EXDEV};
 use grate_rs::constants::fs::{F_DUPFD, F_DUPFD_CLOEXEC, F_SETFD, FD_CLOEXEC, O_CLOEXEC};
 use grate_rs::constants::mman::MAP_ANON;
 use grate_rs::{
@@ -50,10 +50,8 @@ define_path_handler!(ns_stat_handler, SYS_XSTAT);
 define_path_handler!(ns_lstat_handler, SYS_LSTAT);
 define_path_handler!(ns_access_handler, SYS_ACCESS);
 define_path_handler!(ns_unlink_handler, SYS_UNLINK);
-define_path_handler!(ns_link_handler, SYS_LINK);
 define_path_handler!(ns_mkdir_handler, SYS_MKDIR);
 define_path_handler!(ns_rmdir_handler, SYS_RMDIR);
-define_path_handler!(ns_rename_handler, SYS_RENAME);
 define_path_handler!(ns_truncate_handler, SYS_TRUNCATE);
 define_path_handler!(ns_chmod_handler, SYS_CHMOD);
 define_path_handler!(ns_chown_handler, SYS_CHOWN);
@@ -354,7 +352,108 @@ pub extern "C" fn ns_utimensat_handler(
     helpers::route(should_clamp, arg1cage, SYS_UTIMENSAT, &args, &arg_cages)
 }
 
-pub extern "C" fn ns_linkat_handler(
+/// Send a call that names two paths where both of them live.
+///
+/// The clamped grates and whatever is outside the clamp are two filesystems to the
+/// program, and neither can act on a path of the other. A call with one path on each side
+/// fails with `EXDEV`, as it does across a mount point.
+fn route_two_paths(
+    old_clamped: bool,
+    new_clamped: bool,
+    cage: u64,
+    nr: u64,
+    args: &[u64; 6],
+    arg_cages: &[u64; 6],
+) -> i64 {
+    if old_clamped != new_clamped {
+        return -(EXDEV as i64);
+    }
+    helpers::route(old_clamped, cage, nr, args, arg_cages)
+}
+
+/// `rename(old, new)` and `link(old, new)`.
+macro_rules! define_two_path_handler {
+    ($name:ident, $sysno:expr) => {
+        pub extern "C" fn $name(
+            _cageid: u64,
+            arg1: u64,
+            arg1cage: u64,
+            arg2: u64,
+            arg2cage: u64,
+            arg3: u64,
+            arg3cage: u64,
+            arg4: u64,
+            arg4cage: u64,
+            arg5: u64,
+            arg5cage: u64,
+            arg6: u64,
+            arg6cage: u64,
+        ) -> i64 {
+            let args = [arg1, arg2, arg3, arg4, arg5, arg6];
+            let arg_cages = [arg1cage, arg2cage, arg3cage, arg4cage, arg5cage, arg6cage];
+
+            let clamped = |ptr: u64, cage: u64| {
+                helpers::resolve_path_from_cage(arg1cage, ptr, cage)
+                    .map(|path| helpers::path_matches_prefix(&path))
+            };
+            let (Some(old_clamped), Some(new_clamped)) =
+                (clamped(arg1, arg1cage), clamped(arg2, arg2cage))
+            else {
+                return -(EFAULT as i64);
+            };
+
+            route_two_paths(old_clamped, new_clamped, arg1cage, $sysno, &args, &arg_cages)
+        }
+    };
+}
+
+define_two_path_handler!(ns_rename_handler, SYS_RENAME);
+define_two_path_handler!(ns_link_handler, SYS_LINK);
+
+/// `renameat(olddirfd, old, newdirfd, new)`, `renameat2(..., flags)` and
+/// `linkat(olddirfd, old, newdirfd, new, flags)`.
+macro_rules! define_two_path_at_handler {
+    ($name:ident, $sysno:expr) => {
+        pub extern "C" fn $name(
+            _cageid: u64,
+            arg1: u64,
+            arg1cage: u64,
+            arg2: u64,
+            arg2cage: u64,
+            arg3: u64,
+            arg3cage: u64,
+            arg4: u64,
+            arg4cage: u64,
+            arg5: u64,
+            arg5cage: u64,
+            arg6: u64,
+            arg6cage: u64,
+        ) -> i64 {
+            let mut args = [arg1, arg2, arg3, arg4, arg5, arg6];
+            let arg_cages = [arg1cage, arg2cage, arg3cage, arg4cage, arg5cage, arg6cage];
+
+            let old_clamped =
+                match prepare_at_path_route(arg1cage, arg1, arg2, arg2cage, &mut args, 0) {
+                    Ok(v) => v,
+                    Err(e) => return e as i64,
+                };
+            let new_clamped =
+                match prepare_at_path_route(arg1cage, arg3, arg4, arg4cage, &mut args, 2) {
+                    Ok(v) => v,
+                    Err(e) => return e as i64,
+                };
+
+            route_two_paths(old_clamped, new_clamped, arg1cage, $sysno, &args, &arg_cages)
+        }
+    };
+}
+
+define_two_path_at_handler!(ns_renameat_handler, SYS_RENAMEAT);
+define_two_path_at_handler!(ns_renameat2_handler, SYS_RENAMEAT2);
+define_two_path_at_handler!(ns_linkat_handler, helpers::SYS_LINKAT_NR);
+
+/// `mkdirat(dirfd, path, mode)`.
+pub extern "C" fn ns_mkdirat_handler(
     _cageid: u64,
     arg1: u64,
     arg1cage: u64,
@@ -372,17 +471,12 @@ pub extern "C" fn ns_linkat_handler(
     let mut args = [arg1, arg2, arg3, arg4, arg5, arg6];
     let arg_cages = [arg1cage, arg2cage, arg3cage, arg4cage, arg5cage, arg6cage];
 
-    let old_clamped = match prepare_at_path_route(arg1cage, arg1, arg2, arg2cage, &mut args, 0) {
-        Ok(v) => v,
-        Err(e) => return e as i64,
-    };
-    let new_clamped = match prepare_at_path_route(arg1cage, arg3, arg4, arg4cage, &mut args, 2) {
+    let should_clamp = match prepare_at_path_route(arg1cage, arg1, arg2, arg2cage, &mut args, 0) {
         Ok(v) => v,
         Err(e) => return e as i64,
     };
 
-    let should_clamp = old_clamped || new_clamped;
-    helpers::route(should_clamp, arg1cage, helpers::SYS_LINKAT_NR, &args, &arg_cages)
+    helpers::route(should_clamp, arg1cage, SYS_MKDIRAT, &args, &arg_cages)
 }
 
 pub extern "C" fn ns_chdir_handler(
@@ -1370,8 +1464,11 @@ pub fn get_ns_handler(syscall_nr: u64) -> Option<SyscallHandler> {
         SYS_LINK => Some(clamp_handler!(ns_link_handler)),
         helpers::SYS_LINKAT_NR => Some(clamp_handler!(ns_linkat_handler)),
         SYS_MKDIR => Some(clamp_handler!(ns_mkdir_handler)),
+        SYS_MKDIRAT => Some(clamp_handler!(ns_mkdirat_handler)),
         SYS_RMDIR => Some(clamp_handler!(ns_rmdir_handler)),
         SYS_RENAME => Some(clamp_handler!(ns_rename_handler)),
+        SYS_RENAMEAT => Some(clamp_handler!(ns_renameat_handler)),
+        SYS_RENAMEAT2 => Some(clamp_handler!(ns_renameat2_handler)),
         SYS_TRUNCATE => Some(clamp_handler!(ns_truncate_handler)),
         SYS_CHMOD => Some(clamp_handler!(ns_chmod_handler)),
         SYS_CHOWN => Some(clamp_handler!(ns_chown_handler)),

@@ -108,9 +108,14 @@ Seccomp denies all FS syscalls by default. The routing clamp permits
 
 | Category | Syscalls |
 |----------|----------|
-| Path-based FS | open, stat, access, unlink, mkdir, rmdir, rename, truncate, chmod, chdir, readlink, unlinkat, readlinkat |
+| Path-based FS | open, stat, access, unlink, mkdir, mkdirat, rmdir, rename, renameat, renameat2, link, linkat, truncate, chmod, chdir, readlink, unlinkat, readlinkat |
 | FD-based FS | read, write, close, pread, pwrite, lseek, fstat, fcntl, ftruncate, fchmod, readv, writev, dup, dup2, dup3 |
 | Lifecycle | fork (clone, clone3), exit, register_handler |
+
+`rename`, `link` and their `*at` forms name two paths. Both must be on the same
+side of the prefix: the call goes to the clamped grates when both are under it
+and outside when neither is. With one path on each side it fails with `EXDEV`,
+as it does across a mount point, so a program falls back to copying.
 
 ## Building
 
