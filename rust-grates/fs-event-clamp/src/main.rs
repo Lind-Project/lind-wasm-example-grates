@@ -7,6 +7,7 @@
 //! Usage: fs-event-clamp --regex 'secret[.]txt$' %{ audit-grate %} program [args...]
 
 mod handlers;
+mod path;
 mod state;
 
 use grate_rs::constants::*;
