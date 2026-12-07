@@ -114,7 +114,8 @@ void parse_config(const char *filename) {
       continue;
     }
 
-    // handle syscall mapping and validation
+    // handle syscall mapping and validation. A name can be listed under
+    // more than one number (SYS_fork), so apply the rule to every match.
     int found = 0;
     for (size_t i = 0; i < NUM_SYSCALLS; i++) {
       if (strcmp(trimmed, syscall_map[i].name) == 0) {
@@ -132,7 +133,6 @@ void parse_config(const char *filename) {
         syscall_mode[sys_num] = current_mode;
         explicitly_set[sys_num] = 1;
         found = 1;
-        break;
       }
     }
 
