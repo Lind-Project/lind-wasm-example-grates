@@ -1557,13 +1557,16 @@ pub extern "C" fn fcntl_handler(
     }
 }
 
-/// fork (syscall 57): forward fork and clone fdtables for the child.
+/// clone3. Since lind-wasm #1434 fork arrives as this number instead of SYS_CLONE (56).
+pub const SYS_CLONE3: u64 = 435;
+
+/// fork, registered for SYS_CLONE and SYS_CLONE3: forward fork and clone fdtables for the child.
 ///
 /// Children can run syscalls before the parent-side clone handler returns.
 /// vfork/posix_spawn makes that unavoidable: the parent is suspended until
 /// the child execs.  Snapshot the parent fdtable before cloning so early child
 /// handlers can lazily install inherited IPC fds.
-pub extern "C" fn fork_handler(
+pub extern "C" fn fork_handler<const NR: u64>(
     cageid: u64,
     arg1: u64, arg1cage: u64,
     arg2: u64, arg2cage: u64,
@@ -1646,7 +1649,7 @@ pub extern "C" fn fork_handler(
 
     // --- Phase 2: fork, then create child cage in fdtables if the child
     //     did not lazily create it before the parent returned.
-    let ret = forward_syscall(SYS_CLONE, cage_id, &args, &arg_cages);
+    let ret = forward_syscall(NR, cage_id, &args, &arg_cages);
 
     if ret <= 0 {
         if ret < 0 && !is_thread {

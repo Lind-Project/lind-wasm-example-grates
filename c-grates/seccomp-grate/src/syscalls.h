@@ -1,6 +1,9 @@
 #ifndef SYSCALLS_H
 #define SYSCALLS_H
 
+// SYS_fork is listed twice. Since lind-wasm #1434 fork and pthread_create
+// arrive as clone3 (435) instead of clone (56), and a SYS_fork rule has to
+// cover whichever number the runtime uses.
 #define SYSCALL_LIST                                                           \
   X(read, 0)                                                                   \
   X(write, 1)                                                                  \
@@ -95,6 +98,7 @@
   X(dup3, 292)                                                                 \
   X(pipe2, 293)                                                                \
   X(prlimit64, 302)                                                            \
-  X(getrandom, 318)
+  X(getrandom, 318)                                                            \
+  X(fork, 435)
 
 #endif

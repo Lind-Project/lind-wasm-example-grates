@@ -1331,11 +1331,14 @@ fn renameat_common(
 // Process/cwd state tracking handlers
 // -----------------------------------------------------------------------------
 
-/// `fork(2)` handler.
+/// clone3. Since lind-wasm #1434 fork arrives as this number instead of SYS_CLONE (56).
+const SYS_CLONE3: u64 = 435;
+
+/// `fork(2)` handler, registered for SYS_CLONE and SYS_CLONE3.
 ///
 /// Delegates to the real `fork` and, on success in the parent, registers the
 /// child cage in the cwd table with a copy of the parent's virtual cwd.
-extern "C" fn fork_handler(
+extern "C" fn fork_handler<const NR: u64>(
     _cageid: u64,
     arg1: u64,
     arg1cage: u64,
@@ -1356,7 +1359,7 @@ extern "C" fn fork_handler(
 
     // Call the real fork syscall.
     let ret = match make_threei_call(
-        SYS_CLONE as u32,
+        NR as u32,
         0,
         thiscage,
         parent_cageid,
@@ -1665,7 +1668,8 @@ fn main() {
 
     let builder = GrateBuilder::new()
         // Process management
-        .register(SYS_CLONE, fork_handler)
+        .register(SYS_CLONE, fork_handler::<SYS_CLONE>)
+        .register(SYS_CLONE3, fork_handler::<SYS_CLONE3>)
         // Filesystem syscalls
         .register(SYS_OPEN, open_handler)
         .register(SYS_OPENAT, openat_handler)

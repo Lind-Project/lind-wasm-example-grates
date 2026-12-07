@@ -132,6 +132,7 @@ pub const SYS_PRLIMIT64: u64 = 302;
 pub const SYS_RENAMEAT2: u64 = 316;
 pub const SYS_GETRANDOM: u64 = 318;
 pub const SYS_STATX: u64 = 332;
+pub const SYS_CLONE3: u64 = 435;
 
 // --- Backwards-compat aliases ---
 //

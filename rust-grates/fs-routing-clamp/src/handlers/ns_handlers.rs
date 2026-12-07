@@ -1,4 +1,4 @@
-use crate::helpers;
+use crate::helpers::{self, SYS_CLONE3};
 use grate_rs::constants::error::{EBADF, EINVAL, EMFILE};
 use grate_rs::constants::fs::{F_DUPFD, F_DUPFD_CLOEXEC, F_SETFD, FD_CLOEXEC, O_CLOEXEC};
 use grate_rs::constants::mman::MAP_ANON;
@@ -1502,7 +1502,7 @@ pub extern "C" fn ns_dup3_handler(
 
 /// clone/fork: route through the clamped grate's handler (alt), then
 /// register lifecycle handlers and init fdtables on the child cage.
-pub extern "C" fn ns_clone_handler(
+pub extern "C" fn ns_clone_handler<const NR: u64>(
     _cageid: u64,
     arg1: u64,
     arg1cage: u64,
@@ -1520,7 +1520,7 @@ pub extern "C" fn ns_clone_handler(
     let args = [arg1, arg2, arg3, arg4, arg5, arg6];
     let arg_cages = [arg1cage, arg2cage, arg3cage, arg4cage, arg5cage, arg6cage];
 
-    let nr = helpers::get_route(arg1cage, SYS_CLONE).unwrap_or(SYS_CLONE);
+    let nr = helpers::get_route(arg1cage, NR).unwrap_or(NR);
     let is_thread = is_thread_clone(arg1, arg1cage);
     let ret = helpers::do_syscall(arg1cage, nr, &args, &arg_cages);
 
@@ -1652,7 +1652,8 @@ pub fn get_ns_handler(syscall_nr: u64) -> Option<SyscallHandler> {
         SYS_DUP3 => Some(ns_dup3_handler),
 
         // Lifecycle — interpose so we track child cages
-        SYS_CLONE => Some(ns_clone_handler),
+        SYS_CLONE => Some(ns_clone_handler::<SYS_CLONE>),
+        SYS_CLONE3 => Some(ns_clone_handler::<SYS_CLONE3>),
         _ => None,
     }
 }

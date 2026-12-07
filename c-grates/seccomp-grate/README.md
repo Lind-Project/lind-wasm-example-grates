@@ -31,6 +31,7 @@ The seccomp-grate uses a configuration file to define its security boundaries. T
 ### Syntax Rules
 
 * System calls must be listed one per line using their standard `SYS_` prefix (e.g., SYS_read). Supported syscalls are listed [here](https://github.com/Lind-Project/lind-wasm/blob/main/src/rawposix/src/syscall_table.rs).
+* `SYS_fork` covers process and thread creation under both numbers the runtime has used for it: clone (56) and clone3 (435).
 * Empty lines and comments (lines beginning with # or ;) are ignored by the parser.
 
 ### Example Configuration
@@ -93,6 +94,7 @@ To verify the grate's functionality, you can execute the provided `tests/seccomp
 * `seccomp_blacklist_generic.conf`: Enforces a strict "Deny by Default" policy. It includes a baseline [whitelist] of mandatory system calls required for the cage to successfully initialize and terminate. It is highly recommended to use this file as a skeleton when building your own blacklist configurations.
 * `seccomp_whitelist_test.conf`: An "Allow by Default" profile. It permits all system calls natively, selectively blacklisting only the operations necessary to trigger the test's security assertions.
 * `seccomp_blacklist_test.conf`: A "Deny by Default" profile. It strictly blocks all system calls, providing an explicit whitelist of only the bare minimum operations required for the test to run and exit cleanly.
+* `seccomp_fork_test.conf`: An "Allow by Default" profile that blacklists only `SYS_fork`, for `seccomp_fork_test.c`.
 
 **NOTE**: If you set [default] to blacklist, there are several core system calls that must be explicitly whitelisted for the environment to function. Always use the `seccomp_blacklist_generic.conf` file as your starting point to avoid immediate execution failures.
 
@@ -100,6 +102,7 @@ To verify the grate's functionality, you can execute the provided `tests/seccomp
 
 - `lind-wasm grates/seccomp-grate.cwasm seccomp_whitelist_test.conf seccomp_chmod_test.c`
 - `lind-wasm grates/seccomp-grate.cwasm seccomp_blacklist_test.conf seccomp_chmod_test.c`
+- `lind-wasm grates/seccomp-grate.cwasm seccomp_fork_test.conf seccomp_fork_test.c`
 
 ## Future Work
 

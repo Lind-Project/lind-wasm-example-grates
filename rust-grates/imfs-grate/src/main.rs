@@ -55,6 +55,7 @@ use grate_rs::constants::lind::GRATE_MEMORY_FLAG;
 use grate_rs::constants::*;
 use cageid::getcageid;
 use grate_rs::{GrateBuilder, GrateError};
+use handlers::SYS_CLONE3;
 use preload_archive::attest::{
     EVIDENCE_PATH, MAX_STEP_NAME, OP_ATTEST, OP_EVIDENCE, OP_PRODUCTS, SYS_INTOTO_ATTEST,
 };
@@ -273,7 +274,8 @@ fn main() {
         .register(SYS_PREADV, handlers::preadv_handler)
         .register(SYS_PWRITEV, handlers::pwritev_handler)
         .register(SYS_MKDIR, handlers::mkdir_handler)
-        .register(SYS_CLONE, handlers::fork_handler)
+        .register(SYS_CLONE, handlers::fork_handler::<SYS_CLONE>)
+        .register(SYS_CLONE3, handlers::fork_handler::<SYS_CLONE3>)
         .register(SYS_EXEC, handlers::exec_handler)
         .register(SYS_CHDIR, handlers::chdir_handler)
         .register(SYS_FXSTAT, handlers::fstat_handler)

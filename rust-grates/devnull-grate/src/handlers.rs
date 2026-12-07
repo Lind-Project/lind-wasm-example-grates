@@ -7,7 +7,7 @@
 
 use grate_rs::{
     constants::{
-        SYS_CLONE, SYS_CLOSE, SYS_DUP, SYS_DUP2, SYS_EXECVE, SYS_OPEN,
+        SYS_CLOSE, SYS_DUP, SYS_DUP2, SYS_EXECVE, SYS_OPEN,
         SYS_READ, SYS_WRITE,
     },
     copy_data_between_cages, getcageid, is_thread_clone, make_threei_call,
@@ -150,7 +150,10 @@ pub extern "C" fn close_handler(
     ret as i64
 }
 
-pub extern "C" fn fork_handler(
+/// clone3. Since lind-wasm #1434 fork arrives as this number instead of SYS_CLONE (56).
+pub const SYS_CLONE3: u64 = 435;
+
+pub extern "C" fn fork_handler<const NR: u64>(
     _cageid: u64,
     arg1: u64, arg1cage: u64,
     arg2: u64, arg2cage: u64,
@@ -163,7 +166,7 @@ pub extern "C" fn fork_handler(
     let cage_id = arg1cage;
 
     let ret = match make_threei_call(
-        SYS_CLONE as u32, 0, this_cage, cage_id,
+        NR as u32, 0, this_cage, cage_id,
         arg1, arg1cage, arg2, arg2cage,
         arg3, arg3cage, arg4, arg4cage,
         arg5, arg5cage, arg6, arg6cage, 0,
