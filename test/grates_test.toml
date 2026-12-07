@@ -216,6 +216,11 @@ test_src = "test/fcntl_dup_minimal_test.c"
 grate_args = "--prefix /tmp %{ grates/testing-grate.cwasm -s 0:166 %}"
 timeout = 30
 
+[[grate.tests]]
+test_src = "test/clamp_stack_test.c"
+grate_args = "--prefix /tmp/a %{ grates/fs-routing-clamp.cwasm --prefix /tmp/a/in %{ grates/testing-grate.cwasm -s 2:-166 %} grates/testing-grate.cwasm -s 83:-167 grates/testing-grate.cwasm -s 21:-168 %} grates/fs-routing-clamp.cwasm --prefix /tmp/b %{ grates/testing-grate.cwasm -s 83:-169 %}"
+timeout = 30
+
 # ── IPC (Rust) ──────────────────────────────────────────────────────
 
 [[grate]]

@@ -4,8 +4,10 @@
 //! - syscall registration and 3i wrappers
 //! - grate dispatch entrypoint (`pass_fptr_to_wt`)
 //! - the `GrateBuilder` lifecycle helpers
+//! - the lifecycle shared by clamp grates (`clamp`)
 
 // Use and publicly export constants and grate-rs related ffi shims.
+pub mod clamp;
 pub mod constants;
 pub mod ffi;
 pub mod fd_support;
