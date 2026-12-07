@@ -3,6 +3,7 @@
 
 mod handlers;
 
+use handlers::SYS_CLONE3;
 use grate_rs::{
     GrateBuilder, GrateError,
     constants::{
@@ -20,7 +21,8 @@ fn main() {
         .register(SYS_WRITE, handlers::write_handler)
         .register(SYS_PWRITE, handlers::pwrite_handler)
         .register(SYS_WRITEV, handlers::writev_handler)
-        .register(SYS_CLONE, handlers::fork_handler)
+        .register(SYS_CLONE, handlers::fork_handler::<SYS_CLONE>)
+        .register(SYS_CLONE3, handlers::fork_handler::<SYS_CLONE3>)
         .register(SYS_EXECVE, handlers::exec_handler)
         .register(SYS_DUP, handlers::dup_handler)
         .register(SYS_DUP2, handlers::dup2_handler)
