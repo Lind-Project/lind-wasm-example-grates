@@ -239,6 +239,12 @@ type = "rust"
 test_src = "test/net_routing_test.c"
 grate_args = "--ports 8080-8090 %{ grates/testing-grate.cwasm -s 49:166,42:166,43:166 %}"
 
+# The clamped grate handles only write and sendmsg: the clamp has to follow
+# sockets (bind/connect/accept/dup/fcntl/fork) without its help.
+[[grate.tests]]
+test_src = "test/net_port_policy_test.c"
+grate_args = "--ports 8080-8090 %{ grates/testing-grate.cwasm -s 1:166,46:167 %}"
+
 [[grate.tests]]
 test_src = "test/ratelimit_demo.c"
 grate_args = "--ports 5432-5432 %{ grates/resource-grate.cwasm ratelimit_demo.cfg %}"
