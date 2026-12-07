@@ -3677,8 +3677,15 @@ pub extern "C" fn ioctl_handler(
         FIONBIO => {
             // *argp is an int: nonzero = set O_NONBLOCK, zero = clear.
             if arg3 == 0 { return -22; }
+            // argp points into the calling cage's memory, not into ours.
             let mut user_val: i32 = 0;
-            read_user_bytes(arg3, &mut user_val as *mut i32 as *mut u8, 4);
+            let this_cage = getcageid();
+            let _ = copy_data_between_cages(
+                this_cage, arg3cage,
+                arg3, arg3cage,
+                &mut user_val as *mut i32 as u64, this_cage,
+                4, 0,
+            );
             let new_flags = if user_val != 0 {
                 (flags as u64) | (O_NONBLOCK as u64)
             } else {
@@ -3709,7 +3716,13 @@ pub extern "C" fn ioctl_handler(
                 }),
                 _ => 0,
             };
-            write_user_bytes(arg3, &avail as *const i32 as *const u8, 4);
+            let this_cage = getcageid();
+            let _ = copy_data_between_cages(
+                this_cage, arg3cage,
+                &avail as *const i32 as u64, this_cage,
+                arg3, arg3cage,
+                4, 0,
+            );
             0
         }
         _ => -25, // ENOTTY — ioctl request not supported on IPC fds
@@ -3718,8 +3731,9 @@ pub extern "C" fn ioctl_handler(
 
 /// fstat (syscall 5): IPC-aware.  For IPC pipes/sockets, fill in a
 /// minimal stat struct with `st_mode = S_IFIFO | 0600` (pipe) or
-/// `S_IFSOCK | 0666` (socket).  Other fields are zeroed.  Apps mainly
-/// use fstat on these fds to detect type via S_ISFIFO/S_ISSOCK.
+/// `S_IFSOCK | 0666` (socket), one link and a 4096-byte block size.
+/// Other fields are zeroed.  Apps mainly use fstat on these fds to
+/// detect type via S_ISFIFO/S_ISSOCK.
 pub extern "C" fn fstat_handler(
     _cageid: u64,
     arg1: u64, arg1cage: u64,
@@ -3729,13 +3743,6 @@ pub extern "C" fn fstat_handler(
     arg5: u64, arg5cage: u64,
     arg6: u64, arg6cage: u64,
 ) -> i64 {
-    // lind-wasm WASM32 / host `StatData` layout: st_dev (u64) at 0,
-    // st_ino (4 bytes on wasm32 / 8 on host but written by RawPOSIX
-    // with 4-byte effective stride) + 4 bytes padding put st_mode
-    // (u32) at offset 16.  Total struct is 144 bytes including
-    // timespecs.  Only st_mode is meaningful for our purposes.
-    const STAT_SIZE: usize = 144;
-    const ST_MODE_OFFSET: usize = 16;
     const S_IFIFO:  u32 = 0o010000;
     const S_IFSOCK: u32 = 0o140000;
 
@@ -3751,14 +3758,27 @@ pub extern "C" fn fstat_handler(
     let (_underfd, fdkind, _) = info.unwrap();
     if arg2 == 0 { return -22; }
 
-    let mut buf = [0u8; STAT_SIZE];
     let mode: u32 = match fdkind {
         IPC_PIPE => S_IFIFO | 0o600,
         socket::IPC_SOCKET => S_IFSOCK | 0o666,
         _ => return -22,
     };
-    buf[ST_MODE_OFFSET..ST_MODE_OFFSET + 4].copy_from_slice(&mode.to_le_bytes());
-    write_user_bytes(arg2, buf.as_ptr(), STAT_SIZE);
+    // The buffer is in the calling cage's memory, not in ours: the struct
+    // (the stat layout lind uses, as in the IMFS grate) is copied across
+    // cages.
+    let st = grate_rs::ffi::stat {
+        st_mode: mode,
+        st_nlink: 1,
+        st_blksize: 4096,
+        ..Default::default()
+    };
+    let this_cage = getcageid();
+    let _ = copy_data_between_cages(
+        this_cage, arg2cage,
+        &st as *const grate_rs::ffi::stat as u64, this_cage,
+        arg2, arg2cage,
+        core::mem::size_of::<grate_rs::ffi::stat>() as u64, 0,
+    );
     0
 }
 
