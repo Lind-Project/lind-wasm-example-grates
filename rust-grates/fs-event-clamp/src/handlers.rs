@@ -5,15 +5,25 @@
 //! forward them through their own (inherited) handler tables, so they still reach us.
 
 use grate_rs::constants::error::EFAULT;
+use grate_rs::constants::fs::{O_DIRECTORY, S_IFDIR};
+use grate_rs::constants::lind::GRATE_MEMORY_FLAG;
 use grate_rs::constants::*;
+use grate_rs::ffi::stat;
 use grate_rs::{
     GrateError, SyscallHandler, copy_data_between_cages, copy_handler_table_to_cage,
     is_thread_clone, make_threei_call, register_handler,
 };
 
+use crate::path::{self, Links};
 use crate::state::{self, HandlerSet};
 
 const MAX_PATH_LEN: usize = 4096;
+
+const AT_FDCWD: i32 = -100;
+const O_NOFOLLOW: i32 = 0o400000;
+/// `O_TMPFILE` as programs pass it: the flag itself together with `O_DIRECTORY`.
+const O_TMPFILE: i32 = 0o20000000 | O_DIRECTORY;
+const S_IFMT: u32 = 0o170000;
 
 /// Some lind-wasm glibc builds issue fork as clone3 instead of clone; both take a `clone_args`
 /// pointer in arg1.
@@ -249,8 +259,165 @@ pub extern "C" fn exit_handler(
 //  Trigger
 // =====================================================================
 
+/// A pointer into the clamp's own memory, as an argument of a call made for a cage.
+fn own<T: ?Sized>(ptr: *const T) -> (u64, u64) {
+    (ptr as *const u8 as u64, state::ns_cage() | GRATE_MEMORY_FLAG)
+}
+
+fn c_path(path: &[u8]) -> Vec<u8> {
+    let mut c = path.to_vec();
+    c.push(0);
+    c
+}
+
+/// The working directory of `cage`, as the runtime puts it in front of a relative path.
+fn cwd_of(cage: u64) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; MAX_PATH_LEN];
+    let (ptr, mine) = own(buf.as_mut_ptr());
+    let len = do_syscall(
+        cage,
+        SYS_GETCWD,
+        &[ptr, buf.len() as u64, 0, 0, 0, 0],
+        &[mine, cage, 0, 0, 0, 0],
+    );
+    if len <= 0 {
+        return None;
+    }
+    buf.truncate(len as usize);
+    // The length is the string's on this runtime; a kernel counts the terminator too.
+    while buf.last() == Some(&0) {
+        buf.pop();
+    }
+    Some(buf)
+}
+
+/// Reads symbolic links as `cage` sees them.
+struct CageLinks(u64);
+
+impl Links for CageLinks {
+    fn target(&mut self, path: &[u8]) -> Option<Vec<u8>> {
+        let path = c_path(path);
+        let mut buf = vec![0u8; MAX_PATH_LEN];
+        let (path_ptr, mine) = own(path.as_ptr());
+        let (buf_ptr, _) = own(buf.as_mut_ptr());
+        let len = do_syscall(
+            self.0,
+            SYS_READLINK,
+            &[path_ptr, buf_ptr, buf.len() as u64, 0, 0, 0],
+            &[mine, mine, self.0, 0, 0, 0],
+        );
+        if len <= 0 {
+            return None;
+        }
+        buf.truncate(len as usize);
+        Some(buf)
+    }
+}
+
+/// Which file something is, whatever it is called.
+#[derive(PartialEq)]
+struct File {
+    dev: u64,
+    ino: u64,
+}
+
+fn file_of(st: &stat) -> (File, bool) {
+    let file = File {
+        dev: st.st_dev,
+        ino: st.st_ino,
+    };
+    (file, st.st_mode & S_IFMT == S_IFDIR)
+}
+
+/// The file `fd` of `cage` is open on, and whether it is a directory.
+fn file_at_fd(cage: u64, fd: u64) -> Option<(File, bool)> {
+    let mut st = stat::default();
+    let (ptr, mine) = own(&mut st as *mut stat);
+    let ret = do_syscall(cage, SYS_FXSTAT, &[fd, ptr, 0, 0, 0, 0], &[cage, mine, 0, 0, 0, 0]);
+    (ret == 0).then(|| file_of(&st))
+}
+
+/// The file `path` names for `cage`. `path` is absolute; its last component is not
+/// followed.
+fn file_at_path(cage: u64, path: &[u8]) -> Option<File> {
+    let path = c_path(path);
+    let mut st = stat::default();
+    let (path_ptr, mine) = own(path.as_ptr());
+    let (st_ptr, _) = own(&mut st as *mut stat);
+    let ret = do_syscall(
+        cage,
+        SYS_LSTAT,
+        &[path_ptr, st_ptr, 0, 0, 0, 0],
+        &[mine, mine, 0, 0, 0, 0],
+    );
+    (ret == 0).then(|| file_of(&st).0)
+}
+
+/// The path of the directory `fd` of `cage` is open on, if the clamp saw it opened.
+///
+/// The clamp sees opens, not `close` or `dup`, so what it remembers for the fd is checked
+/// against the fd, and an fd it has nothing for is looked for among the cage's other
+/// directories.
+fn dir_of(cage: u64, fd: u64) -> Option<Vec<u8>> {
+    let (wanted, _) = file_at_fd(cage, fd)?;
+    state::with(|s| s.dir_candidates(cage, fd))
+        .into_iter()
+        .find(|dir| file_at_path(cage, dir).as_ref() == Some(&wanted))
+}
+
+/// What an open that returned `fd` opened.
+struct Opened {
+    /// The path as the program wrote it, then every name the open went through, the
+    /// file's real path last.
+    names: Vec<Vec<u8>>,
+    /// The real path if the file is a directory.
+    dir: Option<Vec<u8>>,
+}
+
+/// Work out what `fd` was opened on from the arguments of the open.
+///
+/// The path is taken apart as the runtime and the kernel do it, then checked: the name
+/// arrived at has to be the file `fd` is open on. `None` if it is not, or if the name
+/// cannot be worked out. That covers a path changed under the open by another thread,
+/// a directory descriptor the clamp never saw opened, and a mistake in this function.
+fn opened(cage: u64, dirfd: i32, path: &[u8], flags: i32, fd: u64) -> Option<Opened> {
+    let mut links = CageLinks(cage);
+    let follow_last = flags & O_NOFOLLOW == 0;
+    let mut names = vec![path.to_vec()];
+
+    let end = if dirfd == AT_FDCWD {
+        // The runtime makes the path absolute and folds `..` before the kernel sees it.
+        let cwd = if path.starts_with(b"/") {
+            Vec::new()
+        } else {
+            cwd_of(cage)?
+        };
+        let absolute = path::normalize(&cwd, path);
+        path::resolve(&mut links, b"/", &absolute, follow_last, &mut names)?
+    } else if path.starts_with(b"/") {
+        path::resolve(&mut links, b"/", path, follow_last, &mut names)?
+    } else {
+        // The kernel gets the path as written, relative to the directory.
+        let dir = dir_of(cage, dirfd as u64)?;
+        path::resolve(&mut links, &dir, path, follow_last, &mut names)?
+    };
+
+    let (file, is_dir) = file_at_fd(cage, fd)?;
+    if file_at_path(cage, &end)? != file {
+        return None;
+    }
+    Some(Opened {
+        names,
+        dir: is_dir.then_some(end),
+    })
+}
+
 /// syscalls 2/257 (open/openat): forward the open; if it succeeded on a pending program cage and
-/// the pathname argument matches the regex, route the cage to the clamped grates from now on.
+/// one of the names of the file it opened matches the regex, route the cage to the clamped
+/// grates from now on.
+///
+/// An open whose file cannot be named is treated as a match. The other choice would let a
+/// program pick how it opens the secret so that the clamp cannot tell.
 extern "C" fn open_handler<const NR: u64>(
     _cageid: u64,
     arg1: u64,
@@ -266,26 +433,44 @@ extern "C" fn open_handler<const NR: u64>(
     arg6: u64,
     arg6cage: u64,
 ) -> i64 {
-    let (path_ptr, path_cage) = if NR == SYS_OPEN {
-        (arg1, arg1cage)
+    let (dirfd, path_ptr, path_cage, flags) = if NR == SYS_OPEN {
+        (AT_FDCWD, arg1, arg1cage, arg2 as i32)
     } else {
-        (arg2, arg2cage)
+        (arg1 as i32, arg2, arg2cage, arg3 as i32)
     };
-    let path = read_bytes(path_ptr, path_cage, MAX_PATH_LEN, true);
+    let pending = state::with(|s| s.is_pending(arg1cage));
+    let path = if pending {
+        read_bytes(path_ptr, path_cage, MAX_PATH_LEN, true)
+    } else {
+        None
+    };
     let ret = do_syscall(
         arg1cage,
         NR,
         &[arg1, arg2, arg3, arg4, arg5, arg6],
         &[arg1cage, arg2cage, arg3cage, arg4cage, arg5cage, arg6cage],
     );
-    if ret < 0 {
+    if ret < 0 || !pending {
         return ret;
     }
-    let Some(path) = path else {
-        eprintln!("[fs-event-clamp] unable to read open pathname of cage {arg1cage}");
+    let fd = ret as u64;
+
+    // A file made with O_TMPFILE has no name, and is nobody's secret.
+    if flags & O_TMPFILE == O_TMPFILE {
+        state::with(|s| s.record_open(arg1cage, fd, None));
         return ret;
+    }
+
+    let opened = path.and_then(|path| opened(arg1cage, dirfd, &path, flags, fd));
+    let matches = match &opened {
+        Some(opened) => opened.names.iter().any(|name| state::regex().is_match(name)),
+        None => true,
     };
-    match state::with(|s| s.take_activation(arg1cage, &path, state::regex())) {
+    if !matches {
+        state::with(|s| s.record_open(arg1cage, fd, opened.and_then(|o| o.dir)));
+        return ret;
+    }
+    match state::with(|s| s.take_activation(arg1cage)) {
         Some(handlers) => match activate(arg1cage, handlers) {
             0 => ret,
             err => err,

@@ -4,6 +4,9 @@
 //! fork tree of those cages. When the program cage reaches `%}`, the registrations it would have
 //! inherited from the clamped grates are resolved into a pending handler set. The set is
 //! installed on the cage once it opens a matching path.
+//!
+//! While a program cage is pending, the clamp also remembers which directories it holds
+//! open, so that an `openat` relative to one of them can be given its full name.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -15,6 +18,9 @@ pub const THREEI_DEREGISTER: u64 = 500;
 
 /// syscall_nr -> (grate_id, handler_fn_ptr)
 pub type HandlerSet = HashMap<u64, (u64, u64)>;
+
+/// fd -> the path of the directory it was opened on, with no symbolic link in it.
+pub type DirSet = HashMap<u64, Vec<u8>>;
 
 #[derive(Default)]
 pub struct State {
@@ -28,6 +34,10 @@ pub struct State {
     pending: HashMap<u64, HandlerSet>,
     /// Program cages whose syscalls are routed to the clamped grates.
     audited: HashSet<u64>,
+    /// Directories opened by the pending program cages. Only opens are seen, so an entry
+    /// can be stale (the fd closed, or replaced by `dup2`) and one can be missing (the fd
+    /// made by `dup`): whoever uses an entry checks it against the fd first.
+    dirs: HashMap<u64, DirSet>,
 }
 
 static NS_CAGE: OnceLock<u64> = OnceLock::new();
@@ -131,20 +141,53 @@ impl State {
         self.pending.insert(cage, handlers);
     }
 
-    /// If `cage` is pending and `path` matches, mark it audited and return the handlers to
-    /// install.
-    pub fn take_activation(&mut self, cage: u64, path: &[u8], regex: &Regex) -> Option<HandlerSet> {
-        if !self.pending.contains_key(&cage) || !regex.is_match(path) {
-            return None;
-        }
+    /// If `cage` is pending, mark it audited and return the handlers to install.
+    pub fn take_activation(&mut self, cage: u64) -> Option<HandlerSet> {
+        let handlers = self.pending.remove(&cage)?;
         self.audited.insert(cage);
-        self.pending.remove(&cage)
+        self.dirs.remove(&cage);
+        Some(handlers)
+    }
+
+    /// The directory `fd` of `cage` was opened on, followed by the other directories the
+    /// cage has opened: an fd made by `dup` is one of those.
+    pub fn dir_candidates(&self, cage: u64, fd: u64) -> Vec<Vec<u8>> {
+        let Some(dirs) = self.dirs.get(&cage) else {
+            return Vec::new();
+        };
+        let mut candidates: Vec<Vec<u8>> = dirs.get(&fd).cloned().into_iter().collect();
+        for dir in dirs.values() {
+            if !candidates.contains(dir) {
+                candidates.push(dir.clone());
+            }
+        }
+        candidates
+    }
+
+    /// A pending cage opened `fd`: on the directory `dir`, or on something that is not one.
+    pub fn record_open(&mut self, cage: u64, fd: u64, dir: Option<Vec<u8>>) {
+        if !self.pending.contains_key(&cage) {
+            return;
+        }
+        match dir {
+            Some(dir) => {
+                self.dirs.entry(cage).or_default().insert(fd, dir);
+            }
+            None => {
+                if let Some(dirs) = self.dirs.get_mut(&cage) {
+                    dirs.remove(&fd);
+                }
+            }
+        }
     }
 
     pub fn on_fork(&mut self, parent: u64, child: u64) {
         if let Some(set) = self.pending.get(&parent) {
             let set = set.clone();
             self.pending.insert(child, set);
+            if let Some(dirs) = self.dirs.get(&parent).cloned() {
+                self.dirs.insert(child, dirs);
+            }
         } else if self.audited.contains(&parent) {
             self.audited.insert(child);
         } else {
@@ -157,6 +200,7 @@ impl State {
         self.pending.remove(&cage);
         self.audited.remove(&cage);
         self.parents.remove(&cage);
+        self.dirs.remove(&cage);
     }
 }
 
@@ -167,10 +211,6 @@ mod tests {
     const A: u64 = 10;
     const B: u64 = 11;
     const P: u64 = 12;
-
-    fn regex() -> Regex {
-        Regex::new("secret$").unwrap()
-    }
 
     /// `%{ A B %} P`: A registers on B's cage, B registers on P before P crosses `%}`.
     fn stacked() -> State {
@@ -201,11 +241,10 @@ mod tests {
         assert!(s.record_registration(P, 107, THREEI_DEREGISTER, 0));
         s.on_fork(P, 20);
 
-        assert!(s.take_activation(P, b"/tmp/public", &regex()).is_none());
-        let handlers = s.take_activation(P, b"/tmp/secret", &regex()).unwrap();
+        let handlers = s.take_activation(P).unwrap();
         assert_eq!(handlers.get(&2048), Some(&(B, 300)));
         assert!(!handlers.contains_key(&107));
-        assert!(s.is_audited(P) && s.take_activation(P, b"/tmp/secret", &regex()).is_none());
+        assert!(s.is_audited(P) && s.take_activation(P).is_none());
 
         // Registrations on audited cages are forwarded immediately.
         assert!(!s.record_registration(P, 2049, B, 301));
@@ -217,5 +256,33 @@ mod tests {
 
         s.on_exit(P);
         assert!(!s.is_program(P) && s.is_program(20) && s.is_program(21));
+    }
+
+    #[test]
+    fn directories_are_kept_per_pending_cage() {
+        let mut s = stacked();
+        // Not a program cage yet: nothing is kept.
+        s.record_open(P, 3, Some(b"/etc".to_vec()));
+        assert!(s.dir_candidates(P, 3).is_empty());
+
+        s.start_program(P);
+        s.record_open(P, 3, Some(b"/etc".to_vec()));
+        s.record_open(P, 4, Some(b"/tmp".to_vec()));
+        // The fd's own directory first, then the others, for an fd made by dup.
+        assert_eq!(s.dir_candidates(P, 4), [b"/tmp".to_vec(), b"/etc".to_vec()]);
+        let unknown = s.dir_candidates(P, 9);
+        assert!(unknown.len() == 2 && unknown.contains(&b"/etc".to_vec()));
+
+        // A child starts with its parent's, and keeps its own from then on.
+        s.on_fork(P, 20);
+        s.record_open(20, 3, None);
+        assert_eq!(s.dir_candidates(20, 3), [b"/tmp".to_vec()]);
+        assert_eq!(s.dir_candidates(P, 3).len(), 2);
+
+        // Nothing is kept once the cage is audited or gone.
+        s.take_activation(P).unwrap();
+        assert!(s.dir_candidates(P, 3).is_empty());
+        s.on_exit(20);
+        assert!(s.dir_candidates(20, 4).is_empty());
     }
 }

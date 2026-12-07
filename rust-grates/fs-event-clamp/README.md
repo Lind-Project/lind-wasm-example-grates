@@ -1,7 +1,7 @@
 # fs-event-clamp
 
 Runs a program **outside** a set of clamped grates until it successfully opens
-a file whose pathname matches a regex. From then on, every syscall those
+a file one of whose names matches a regex. From then on, every syscall those
 grates registered handlers for is routed to them. The switch is per cage and
 cannot be undone.
 
@@ -19,9 +19,9 @@ lind-wasm grates/fs-event-clamp.cwasm --regex '(^|/)secret[.]txt$' %{ \
 
 - Before activation, syscalls bypass the clamped grates. They still go through
   any grates outside fs-event-clamp.
-- A **successful** `open`/`openat` whose pathname argument matches the regex
-  activates the cage. The triggering open itself is not routed. Failed opens,
-  `stat`, etc. never activate.
+- A **successful** `open`/`openat` of a file one of whose names matches the
+  regex activates the cage. The triggering open itself is not routed. Failed
+  opens, `stat`, etc. never activate.
 - After activation, every syscall the clamped grates registered is routed to
   them. This includes non-filesystem calls and descriptors opened before
   activation. Syscalls they did not register still bypass them.
@@ -30,9 +30,8 @@ lind-wasm grates/fs-event-clamp.cwasm --regex '(^|/)secret[.]txt$' %{ \
   not activate its parent or siblings.
 - Handlers the clamped grates register for the program at runtime are deferred
   until activation, and installed immediately after.
-- The regex uses Rust `regex::bytes` syntax on the raw pathname argument (no
-  canonicalization, `openat` dirfds and symlinks are not resolved). Anchor it
-  when you need a full-path match.
+- The regex uses Rust `regex::bytes` syntax. Anchor it when you need a
+  full-path match. See [Which names are matched](#which-names-are-matched).
 - If activation fails, the triggering open returns the error, so the program
   never continues unaudited after opening the secret. The descriptor it opened
   is not closed, however.
@@ -40,6 +39,62 @@ lind-wasm grates/fs-event-clamp.cwasm --regex '(^|/)secret[.]txt$' %{ \
 The clamped grates need no changes: fs-event-clamp only observes and replays
 their own `register_handler` calls. Judging what is read or written is the
 Audit-Grate's job.
+
+## Which names are matched
+
+The pathname a program passes to `open` is one way to write the name of a
+file. The regex is tested against each of these, and any match activates the
+cage:
+
+- the path as the program wrote it;
+- the absolute path it stands for: a relative path is put after the working
+  directory, or after the directory of the `openat` descriptor, and `.` and
+  `..` are taken out;
+- that path after each symbolic link on the way is replaced by its target;
+- the path that is left when no link remains.
+
+With `--regex '^/data/secret$'`, all of these activate the cage:
+
+```c
+open("/data/sub/../secret", O_RDONLY);
+chdir("/data"); open("secret", O_RDONLY);
+openat(open("/data", O_DIRECTORY), "secret", O_RDONLY);
+symlink("/data/secret", "/tmp/s"); open("/tmp/s", O_RDONLY);
+symlink("/data", "/tmp/d");        open("/tmp/d/secret", O_RDONLY);
+```
+
+The path is walked the way the runtime and the kernel walk it. For `open`, and
+`openat` with `AT_FDCWD`, the runtime takes out `..` before looking at links.
+For `openat` on a descriptor the kernel gets the path as written, and `..` is
+the parent of the directory reached.
+
+The name the clamp arrives at is then checked against the descriptor the open
+returned: both have to be the same file (`st_dev` and `st_ino`). **If they are
+not, or the clamp cannot work out a name at all, the cage is activated.** That
+is the case for
+
+- `openat` relative to a directory descriptor the clamp has no path for. It
+  knows the directories a program cage opened while not yet activated, and
+  finds copies made with `dup`. It does not know a directory the cage did not
+  open itself;
+- a path that changes while it is being opened;
+- more than 40 symbolic links, or a pathname the clamp cannot read.
+
+A program must not be able to choose a way of opening the secret that the
+clamp cannot follow. The price is that such an open of another file activates
+the cage too.
+
+Limits:
+
+- A file can have names the regex does not know: a second hard link, or the
+  name it has after a `rename`. Opening the secret through one of those does
+  not activate the cage. The clamp does not watch `link` or `rename`.
+- Only `open` and `openat` are triggers. A descriptor on the secret that the
+  cage already holds, or gets from another cage, is not one.
+- Before activation every successful open costs the clamp one `readlink` per
+  path component, an `fstat` and an `lstat`, plus a `getcwd` for a relative
+  path. After activation the clamp only forwards the open.
+- `open` with `O_TMPFILE` never activates: the file it makes has no name.
 
 ## How it works
 
@@ -57,9 +112,12 @@ Audit-Grate's job.
      outer composition), plus `open`/`openat` observers and the lifecycle
      handlers;
    - execs the real program.
-4. **Activation**: when an observed open succeeds on a matching path, the
-   pending handlers are registered on the cage on behalf of the grates that
-   originally requested them.
+4. **Activation**: when an observed open succeeds, the clamp works out the
+   names of the file it opened. The `getcwd`, `readlink`, `lstat` and `fstat`
+   it needs are issued for the program cage through the clamp's own table, so
+   they see the filesystem the program sees. If a name matches, the pending
+   handlers are registered on the cage on behalf of the grates that originally
+   requested them.
 
 Clamped grates that interpose on lifecycle syscalls forward them through their
 own handler table, which was inherited from fs-event-clamp's child. So the
@@ -75,6 +133,8 @@ cargo lind_compile --release --output-dir grates
 
 Integration tests are listed in `test/grates_test.toml` (`bash test/run_tests.sh fs-event-clamp`
 from the repository root). They use `testing-grate` as the audit grate.
+`test/fs_event_names_test.c` opens one file under the names above, and other
+files the same ways.
 
 ### Dummy Audit-Grate
 
@@ -95,5 +155,6 @@ lind-wasm grates/fs-event-clamp.cwasm --regex '(null|not-a-real-secret)$' %{ \
 - `src/main.rs`: argument parsing and grate startup.
 - `src/state.rs`: registration/fork-tree bookkeeping and activation state
   (unit tested).
+- `src/path.rs`: the names a path leads through (unit tested).
 - `src/handlers.rs`: 3i handlers for lifecycle syscalls, `%}` handling and the
   `open`/`openat` trigger.
