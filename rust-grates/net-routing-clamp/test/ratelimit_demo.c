@@ -95,7 +95,9 @@ static void test_socket_write(void) {
         return;
     }
 
-    /* Fork: child connects and writes, parent accepts and drains. */
+    /* Fork: child connects and writes, parent accepts and drains.
+     * Flush first, or the child would print the lines above a second time. */
+    fflush(stdout);
     pid_t pid = fork();
     if (pid < 0) {
         printf("  SKIP: fork failed\n");
@@ -128,6 +130,7 @@ static void test_socket_write(void) {
 
         printf("  Wrote %d bytes in %.3fs (%.0f KB/s)\n",
                TOTAL_BYTES, dt, (TOTAL_BYTES / 1024.0) / dt);
+        fflush(stdout);   /* _exit does not flush */
 
         close(client);
         _exit(0);
