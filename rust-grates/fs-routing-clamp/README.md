@@ -11,26 +11,46 @@ remains accessible to the cage.
 
 ## How it works
 
-1. **Startup**: Parses `--prefix <path>` and the `%{ ... %}` clamp block from
-   the command line. Forks a child cage and registers lifecycle handlers.
+1. **Startup**: Parses `--prefix <path>` and finds the `%}` that closes its own
+   block. Blocks of other clamps, inside the block or after it, are left for
+   those clamps. In place of its `%}` the clamp puts a launcher, which is the
+   clamp's own binary started with `--clamp-launch=<n>`.
 
-2. **Clamp phase**: The child cage execs each grate listed inside `%{ ... %}`.
-   Each grate's `register_handler` calls are intercepted — the routing clamp
-   allocates alt syscall numbers and builds a routing table mapping
-   `(cage, syscall)` pairs to the clamped grate's handler. When `%}` is
-   reached, the clamp phase ends and the target program execs.
+2. **Block**: The grates listed inside `%{ ... %}` start one another as they do
+   without a clamp. The last one starts the launcher as its program, so the
+   launcher's handler table is exactly what the block built.
 
-3. **Runtime routing**:
+3. **Program**: The launcher forks. The child reports to the clamp, the clamp
+   installs its routing handlers on that child, and the child execs the target
+   program. The launcher stays as the program's parent until it exits.
+
+   ```
+   clamp -> grate ... -> grate -> launcher -> program -> children
+   ```
+
+4. **Runtime routing**:
    - **Path-based syscalls** (open, stat, mkdir, etc.): The path is read from
-     cage memory. If it starts with the configured prefix, the call is routed
-     to the clamped grate via its alt syscall number. Otherwise it passes
-     through to the kernel.
+     cage memory. If it starts with the configured prefix, the call is
+     dispatched through the launcher's handler table, so every grate of the
+     block sees it in stacking order. Otherwise it is dispatched through the
+     clamp's own table and goes to whatever is outside the clamp.
    - **FD-based syscalls** (read, write, close, etc.): The routing clamp tracks
      which file descriptors were opened under the prefix (via per-fd metadata
-     in fdtables). FD-based calls on clamped fds are routed to the clamped
-     grate; unclamped fds pass through.
-   - **Lifecycle** (fork, exec, exit): Child cages inherit the routing table
-     and handler chain so the policy propagates across the process tree.
+     in fdtables). FD-based calls on clamped fds go to the block; unclamped
+     fds pass through.
+   - **Lifecycle** (fork, exit): A forked cage inherits its parent's handlers
+     from 3i, so it is routed without anything being copied for it. The clamp
+     only copies its own per-cage state (fd metadata, working directory).
+
+The lifecycle is shared with other clamps and lives in
+`lib/grate-rs/src/clamp.rs`.
+
+The prefix decides only the calls the clamp routes. For the others:
+
+- A call the clamp has no handler for (`geteuid`, for example) reaches a block
+  grate that registered for it, whatever the path.
+- The fd calls the clamp tracks without routing (sockets, pipes, poll, epoll)
+  go to whatever is outside the clamp and are not seen by the block.
 
 ## Usage
 
@@ -88,9 +108,14 @@ Seccomp denies all FS syscalls by default. The routing clamp permits
 
 | Category | Syscalls |
 |----------|----------|
-| Path-based FS | open, stat, access, unlink, mkdir, rmdir, rename, truncate, chmod, chdir, readlink, unlinkat, readlinkat |
+| Path-based FS | open, stat, access, unlink, mkdir, mkdirat, rmdir, rename, renameat, renameat2, link, linkat, truncate, chmod, chdir, readlink, unlinkat, readlinkat |
 | FD-based FS | read, write, close, pread, pwrite, lseek, fstat, fcntl, ftruncate, fchmod, readv, writev, dup, dup2, dup3 |
-| Lifecycle | fork (clone), exec, exit, register_handler |
+| Lifecycle | fork (clone, clone3), exit, register_handler |
+
+`rename`, `link` and their `*at` forms name two paths. Both must be on the same
+side of the prefix: the call goes to the clamped grates when both are under it
+and outside when neither is. With one path on each side it fails with `EXDEV`,
+as it does across a mount point, so a program falls back to copying.
 
 ## Building
 
@@ -101,13 +126,14 @@ cargo lind_compile --release --output-dir grates
 
 ## Code layout
 
-- `src/main.rs`: argument parsing, child fork, lifecycle handler registration,
-  and waitpid loop.
-- `src/handlers/clamped_lifecycle.rs`: handlers for register_handler (intercepts
-  clamped grate registrations), exec (detects `%}` boundary), fork (copies
-  fdtables and routes to child), and exit (cleanup).
+- `lib/grate-rs/src/clamp.rs`: the lifecycle shared by clamps — splitting the
+  block, the launcher, installing the routes on the program, and dispatching a
+  call to the block (`to_stack`) or past it (`to_outer`).
+- `src/main.rs`: argument parsing and the list of routed syscalls.
+- `src/handlers/clamped_lifecycle.rs`: the per-cage state the clamp keeps — set
+  up when the program starts, copied on fork, dropped on exit.
 - `src/handlers/ns_handlers.rs`: runtime routing handlers — path-based handlers
-  check the prefix and dispatch via alt; fd-based handlers check fdtables
-  metadata; open handler tracks new fds; close handler removes fd entries.
-- `src/helpers.rs`: route table management, alt syscall allocation, path reading
-  utilities, and do_syscall wrapper.
+  check the prefix; fd-based handlers check fdtables metadata; open handler
+  tracks new fds; close handler removes fd entries.
+- `src/helpers.rs`: path reading utilities, working directory tracking, and the
+  `route` wrapper that picks the block or the outside.
