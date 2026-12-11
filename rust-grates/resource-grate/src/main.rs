@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use grate_rs::constants::*;
 use grate_rs::GrateBuilder;
 
+use handlers::SYS_CLONE3;
 use nanny::NannyState;
 use resources::ResourceConfig;
 
@@ -72,7 +73,8 @@ fn main() {
         .register(SYS_SENDMSG, handlers::handle_sendmsg)
         .register(SYS_RECVMSG, handlers::handle_recvmsg)
         // Threading
-        .register(SYS_CLONE, handlers::handle_clone)
+        .register(SYS_CLONE, handlers::handle_clone::<SYS_CLONE>)
+        .register(SYS_CLONE3, handlers::handle_clone::<SYS_CLONE3>)
         .register(SYS_EXIT, handlers::handle_exit)
         // Random
         .register(SYS_GETRANDOM, handlers::handle_getrandom)
