@@ -1947,7 +1947,10 @@ pub extern "C" fn utimensat_handler(
 //  new child cage so it inherits the parent's open fds.
 // =====================================================================
 
-pub extern "C" fn fork_handler(
+/// clone3. Since lind-wasm #1434 fork arrives as this number instead of SYS_CLONE (56).
+pub const SYS_CLONE3: u64 = 435;
+
+pub extern "C" fn fork_handler<const NR: u64>(
     _cageid: u64,
     arg1: u64,
     arg1cage: u64,
@@ -1966,7 +1969,7 @@ pub extern "C" fn fork_handler(
 
     // Forward the fork to the runtime.
     let ret = match make_threei_call(
-        SYS_CLONE as u32, // Fork is SYS_CLONE in lind.
+        NR as u32, // SYS_CLONE or SYS_CLONE3, whichever the fork arrived as.
         0,
         this_cage,
         arg1cage,

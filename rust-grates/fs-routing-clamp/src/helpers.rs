@@ -15,6 +15,9 @@ use grate_rs::{GrateError, copy_data_between_cages, make_threei_call};
 
 pub const SYS_LINKAT_NR: u64 = 265;
 
+/// clone3. Since lind-wasm #1434 fork arrives as this number instead of SYS_CLONE (56).
+pub const SYS_CLONE3: u64 = 435;
+
 // These are all the calls that the fs-namespace grate cares about. All of the
 // following calls from the target must be routed through the grate regardless
 // of whether the clamp interposed on them.

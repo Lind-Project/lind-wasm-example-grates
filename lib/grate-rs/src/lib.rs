@@ -284,9 +284,9 @@ pub fn getcageid() -> u64 {
     unsafe { getpid_impl() as u64 }
 }
 
-/// Check whether a SYS_CLONE call is a thread creation (not a process fork).
+/// Check whether a SYS_CLONE or SYS_CLONE3 call is a thread creation (not a process fork).
 ///
-/// In Lind, `arg1` of SYS_CLONE is a pointer to `struct clone_args` in the
+/// In Lind, `arg1` of both is a pointer to `struct clone_args` in the
 /// calling cage's memory. The `flags` field is the first u64 in the struct.
 ///
 /// We check `CLONE_THREAD` rather than `CLONE_VM` because `posix_spawn`

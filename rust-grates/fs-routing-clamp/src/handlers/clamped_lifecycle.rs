@@ -6,7 +6,7 @@ use grate_rs::{
 use fdtables;
 
 use crate::handlers::get_ns_handler;
-use crate::helpers::{self, FS_CALLS};
+use crate::helpers::{self, FS_CALLS, SYS_CLONE3};
 use crate::log;
 
 use std::collections::HashSet;
@@ -273,7 +273,7 @@ pub extern "C" fn exec_handler(
 /// Forwards the fork, then if the parent was clamped:
 ///   - Clones the routing table to the child cage
 ///   - Clones the fdtables state to the child cage
-pub extern "C" fn fork_handler(
+pub extern "C" fn fork_handler<const NR: u64>(
     _cageid: u64,
     arg1: u64,
     arg1cage: u64,
@@ -293,7 +293,7 @@ pub extern "C" fn fork_handler(
     let is_thread = is_thread_clone(arg1, arg1cage);
 
     // Forward the fork to the runtime. Returns child cage ID to parent, 0 to child.
-    let child_cage_id = helpers::do_syscall(arg1cage, SYS_CLONE, &args, &arg_cages) as u64;
+    let child_cage_id = helpers::do_syscall(arg1cage, NR, &args, &arg_cages) as u64;
 
     if !is_thread {
         // Copy fdtables — child always needs an entry for inner grates
@@ -352,7 +352,8 @@ pub fn register_lifecycle_handlers(cage_id: u64) {
 
     let handlers: &[(u64, SyscallHandler)] = &[
         (SYS_EXEC, exec_handler),
-        (SYS_CLONE, fork_handler),
+        (SYS_CLONE, fork_handler::<SYS_CLONE>),
+        (SYS_CLONE3, fork_handler::<SYS_CLONE3>),
         (SYS_EXIT_GROUP, exit_handler),
         (SYS_REGISTER_HANDLER, register_handler_handler),
     ];

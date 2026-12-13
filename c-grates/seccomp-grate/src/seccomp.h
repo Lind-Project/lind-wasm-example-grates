@@ -5,7 +5,8 @@
 #include <lind_syscall.h>
 #include <stdint.h>
 
-#define MAX_SYSCALLS 334
+// One past the highest syscall number in syscalls.h (clone3, 435).
+#define MAX_SYSCALLS 436
 
 typedef enum {
   MODE_UNASSIGNED = -1, // Catches entries before a section header

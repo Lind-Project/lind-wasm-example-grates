@@ -4,6 +4,9 @@ use grate_rs::constants;
 use grate_rs::{GrateBuilder, GrateError, make_threei_call};
 use strace::{Arg, parse_arg};
 
+/// clone3. Since lind-wasm #1434 fork arrives as this number instead of SYS_CLONE (56).
+const SYS_CLONE3: u64 = 435;
+
 // invoking macros to register syscall handler
 //
 // ARGS:
@@ -56,6 +59,7 @@ define_syscall_handler!(socketpair_syscall, constants::SYS_SOCKETPAIR, [Num, Num
 define_syscall_handler!(setsockopt_syscall, constants::SYS_SETSOCKOPT, [Num, Num, Num, Num, Num]);
 define_syscall_handler!(getsockopt_syscall, constants::SYS_GETSOCKOPT, [Num, Num, Num, Num, Num]);
 define_syscall_handler!(clone_syscall, constants::SYS_CLONE, [Num, Num, Num, Num, Num]);
+define_syscall_handler!(clone3_syscall, SYS_CLONE3, [Num, Num]);
 define_syscall_handler!(fork_syscall, constants::SYS_FORK, []);
 define_syscall_handler!(exec_syscall, constants::SYS_EXEC, [CString, Num, Num]);
 define_syscall_handler!(exit_syscall, constants::SYS_EXIT, [Num]);
@@ -147,6 +151,7 @@ fn main() {
         .register(constants::SYS_SETSOCKOPT, setsockopt_syscall)
         .register(constants::SYS_GETSOCKOPT, getsockopt_syscall)
         .register(constants::SYS_CLONE, clone_syscall)
+        .register(SYS_CLONE3, clone3_syscall)
         .register(constants::SYS_FORK, fork_syscall)
         .register(constants::SYS_EXEC, exec_syscall)
         .register(constants::SYS_EXIT, exit_syscall)

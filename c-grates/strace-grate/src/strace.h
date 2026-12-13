@@ -10,7 +10,8 @@
 #define ARG_INT 0
 #define ARG_STR 1
 #define ARG_PTR 2
-#define MAX_SYSCALLS 334
+// One past the highest syscall number with a handler (clone3, 435).
+#define MAX_SYSCALLS 436
 
 // function ptr for storing syscall handlers
 typedef int64_t (*syscall_handler_t)(uint64_t, uint64_t, uint64_t, uint64_t,

@@ -106,6 +106,8 @@ DEFINE_HANDLER(epoll_create1, 291, ARG_INT)
 DEFINE_HANDLER(dup3, 292, ARG_INT, ARG_INT, ARG_INT)
 DEFINE_HANDLER(pipe2, 293, ARG_PTR, ARG_INT)
 DEFINE_HANDLER(getrandom, 318, ARG_PTR, ARG_INT, ARG_INT)
+// Since lind-wasm #1434 fork and pthread_create arrive as clone3, not clone (56).
+DEFINE_HANDLER(clone3, 435, ARG_PTR, ARG_INT)
 
 // dispatcher function
 int64_t pass_fptr_to_wt(uint64_t fn_ptr_uint, uint64_t cageid,

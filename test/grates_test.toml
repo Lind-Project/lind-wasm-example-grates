@@ -135,6 +135,11 @@ test_src = "test/seccomp_chmod_test.c"
 grate_args = ["seccomp_blacklist_test.conf"]
 files = ["policies/seccomp_blacklist_test.conf"]
 
+[[grate.tests]]
+test_src = "test/seccomp_fork_test.c"
+grate_args = ["seccomp_fork_test.conf"]
+files = ["policies/seccomp_fork_test.conf"]
+
 # ── Chroot (Rust) ───────────────────────────────────────────────────
 
 [[grate]]

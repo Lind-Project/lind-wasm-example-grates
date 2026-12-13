@@ -160,14 +160,17 @@ pub extern "C" fn dup2_handler(
     ret
 }
 
-pub extern "C" fn fork_handler(
+/// clone3. Since lind-wasm #1434 fork arrives as this number instead of SYS_CLONE (56).
+const SYS_CLONE3: u64 = 435;
+
+pub extern "C" fn fork_handler<const NR: u64>(
     _cageid: u64,
     arg1: u64, arg1cage: u64, arg2: u64, arg2cage: u64,
     arg3: u64, arg3cage: u64, arg4: u64, arg4cage: u64,
     arg5: u64, arg5cage: u64, arg6: u64, arg6cage: u64,
 ) -> i64 {
     let cage_id = arg1cage;
-    let ret = forward(SYS_CLONE, cage_id,
+    let ret = forward(NR, cage_id,
         &[arg1, arg2, arg3, arg4, arg5, arg6],
         &[arg1cage, arg2cage, arg3cage, arg4cage, arg5cage, arg6cage]);
     if ret <= 0 { return ret; }
@@ -257,7 +260,8 @@ fn main() {
         .register(SYS_DUP2, dup2_handler)
         .register(SYS_READ, read_handler)
         .register(SYS_WRITE, write_handler)
-        .register(SYS_CLONE, fork_handler)
+        .register(SYS_CLONE, fork_handler::<SYS_CLONE>)
+        .register(SYS_CLONE3, fork_handler::<SYS_CLONE3>)
         .register(SYS_EXEC, exec_handler)
         .preexec(|child_cage: i32| {
             let cage_id = child_cage as u64;

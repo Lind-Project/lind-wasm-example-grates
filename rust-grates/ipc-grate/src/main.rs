@@ -18,6 +18,7 @@ mod socket;
 use grate_rs::constants::*;
 use cageid::getcageid;
 use grate_rs::{GrateBuilder, GrateError};
+use handlers::SYS_CLONE3;
 
 use ipc::init;
 
@@ -124,7 +125,8 @@ fn main() {
         .register(SYS_SENDMSG, handlers::sendmsg_handler)
         .register(SYS_RECVMSG, handlers::recvmsg_handler)
         // Lifecycle
-        .register(SYS_CLONE, handlers::fork_handler)
+        .register(SYS_CLONE, handlers::fork_handler::<SYS_CLONE>)
+        .register(SYS_CLONE3, handlers::fork_handler::<SYS_CLONE3>)
         .register(SYS_EXEC, handlers::exec_handler)
         .register(SYS_EXIT, handlers::exit_handler)
         .register(SYS_EXIT_GROUP, handlers::exit_group_handler)

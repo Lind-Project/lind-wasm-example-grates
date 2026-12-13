@@ -189,7 +189,10 @@ path_rewrite_handler!(readlink_handler, SYS_READLINK, 0);
 two_path_rewrite_handler!(rename_handler, SYS_RENAME, 0, 1);
 two_path_rewrite_handler!(link_handler, SYS_LINK, 0, 1);
 
-pub extern "C" fn fork_handler(
+/// clone3. Since lind-wasm #1434 fork arrives as this number instead of SYS_CLONE (56).
+const SYS_CLONE3: u64 = 435;
+
+pub extern "C" fn fork_handler<const NR: u64>(
     _cageid: u64,
     arg1: u64, arg1cage: u64,
     arg2: u64, arg2cage: u64,
@@ -200,7 +203,7 @@ pub extern "C" fn fork_handler(
 ) -> i64 {
     let args = [arg1, arg2, arg3, arg4, arg5, arg6];
     let arg_cages = [arg1cage, arg2cage, arg3cage, arg4cage, arg5cage, arg6cage];
-    forward(SYS_CLONE, arg1cage, &args, &arg_cages)
+    forward(NR, arg1cage, &args, &arg_cages)
 }
 
 pub extern "C" fn exec_handler(
@@ -234,7 +237,8 @@ fn main() {
         .register(SYS_READLINK, readlink_handler)
         .register(SYS_RENAME, rename_handler)
         .register(SYS_LINK, link_handler)
-        .register(SYS_CLONE, fork_handler)
+        .register(SYS_CLONE, fork_handler::<SYS_CLONE>)
+        .register(SYS_CLONE3, fork_handler::<SYS_CLONE3>)
         .register(SYS_EXEC, exec_handler)
         .teardown(|result: Result<i32, GrateError>| {
             if let Err(e) = result {
