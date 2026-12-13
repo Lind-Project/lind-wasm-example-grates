@@ -1,5 +1,5 @@
 use crate::{make_threei_call, GrateError, SyscallHandler, copy_data_between_cages};
-use crate::constants::error::{EBADF, ENOSYS, EMFILE};
+use crate::constants::error::{EBADF, EFAULT, ENOSYS, EMFILE};
 use crate::constants::syscall_numbers::*;
 use crate::constants::fs::*;
 
@@ -188,6 +188,57 @@ fn translate_fd_arg(cageid: u64, arg: u64, kind: FdArgKind) -> Result<u64, u64> 
     }
 }
 
+/// Close a runtime fd for `cageid`, to undo a syscall whose fds the cage will never see.
+fn close_runtime_fd(this_grateid: u64, cageid: u64, runtime_fd: u64) {
+    let _ = make_threei_call(
+        SYS_CLOSE as u32,
+        0,
+        this_grateid,
+        cageid,
+        runtime_fd,
+        cageid,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0,
+    );
+}
+
+/// Give `cageid` a virtual fd for each of the two runtime fds a pipe or socketpair call returned.
+///
+/// The cage gets both fds or neither. If its fd table has no room for the pair, the virtual fd
+/// already handed out is released, both runtime fds are closed, and the result is `-EMFILE`.
+fn alloc_vfd_pair(
+    this_grateid: u64,
+    cageid: u64,
+    runtime_fds: [i32; 2],
+    should_cloexec: bool,
+) -> Result<[i32; 2], i64> {
+    let alloc = |runtime_fd: i32| {
+        fdtables::get_unused_virtual_fd(cageid, FDKIND_KERNEL, runtime_fd as u64, should_cloexec, 0)
+    };
+
+    if let Ok(vfd_1) = alloc(runtime_fds[0]) {
+        if let Ok(vfd_2) = alloc(runtime_fds[1]) {
+            return Ok([vfd_1 as i32, vfd_2 as i32]);
+        }
+        let _ = fdtables::close_virtualfd(cageid, vfd_1);
+    }
+
+    for runtime_fd in runtime_fds {
+        close_runtime_fd(this_grateid, cageid, runtime_fd as u64);
+    }
+    Err(-(EMFILE as i64))
+}
+
+/// Undo `alloc_vfd_pair`: release both virtual fds and close the runtime fds behind them.
+fn release_vfd_pair(this_grateid: u64, cageid: u64, vfds: [i32; 2], runtime_fds: [i32; 2]) {
+    for vfd in vfds {
+        let _ = fdtables::close_virtualfd(cageid, vfd as u64);
+    }
+    for runtime_fd in runtime_fds {
+        close_runtime_fd(this_grateid, cageid, runtime_fd as u64);
+    }
+}
+
 fn fd_translation_handler_impl(
     syscall_num: u64,
     fd_specs: &'static [FdArgSpec],
@@ -348,14 +399,13 @@ fn fd_translation_handler_impl(
                     pollfds = vec![libc::pollfd { fd: -1, events: 0, revents: 0 }; nfds];
                     pollfd_bytes = (nfds * std::mem::size_of::<libc::pollfd>()) as u64;
 
-                    match copy_data_between_cages(
+                    if copy_data_between_cages(
                         this_grateid, pollfd_cageid,
                         origin_pollfds_ptr, pollfd_cageid,
                         pollfds.as_mut_ptr() as u64, this_grateid,
                         pollfd_bytes, 0,
-                    ) {
-                        Ok(_) => {}
-                        Err(e) => panic!("[fd translate] copy pollfds from cage failed: {:?}", e),
+                    ).is_err() {
+                        return -(EFAULT as i64);
                     }
 
                     pollfd_original_fds = pollfds.iter().map(|pollfd| pollfd.fd).collect();
@@ -562,56 +612,49 @@ fn fd_translation_handler_impl(
     }
 
     if should_pipe {
-        match copy_data_between_cages(
+        // The runtime wrote its two fds into the cage's array. If they cannot be read back
+        // they are unknown here, so there is nothing to close.
+        if copy_data_between_cages(
             this_grateid, origin_pipe_cageid,
             origin_pipe_ptr, origin_pipe_cageid,
             kernel_pipe_vector.as_mut_ptr() as u64, this_grateid,
             8, 0, // 2 x i32 = 8 bytes
-        ) {
-            Ok(_) => {}
-            Err(e) => panic!("[fd translate] copy pipe fds from cage failed: {:?}", e),
+        ).is_err() {
+            return -(EFAULT as i64);
         }
 
-        let ksv_1 = kernel_pipe_vector[0];
-        let ksv_2 = kernel_pipe_vector[1];
-        let vsv_1 =
-            fdtables::get_unused_virtual_fd(origin_pipe_cageid, FDKIND_KERNEL, ksv_1 as u64, should_cloexec, 0).unwrap();
-        let vsv_2 =
-            fdtables::get_unused_virtual_fd(origin_pipe_cageid, FDKIND_KERNEL, ksv_2 as u64, should_cloexec, 0).unwrap();
-        
-        let fds: [i32; 2] = [vsv_1 as i32, vsv_2 as i32];
-        
-        match copy_data_between_cages(
+        let fds = match alloc_vfd_pair(this_grateid, origin_pipe_cageid, kernel_pipe_vector, should_cloexec) {
+            Ok(fds) => fds,
+            Err(errno) => return errno,
+        };
+
+        if copy_data_between_cages(
             this_grateid, origin_pipe_cageid,
             fds.as_ptr() as u64, this_grateid,
             origin_pipe_ptr, origin_pipe_cageid,
             8, 0, // 2 x i32 = 8 bytes
-        ) {
-            Ok(_) => {}
-            Err(e) => panic!("[fd translate] copy pipe fds back to cage failed: {:?}", e),
+        ).is_err() {
+            release_vfd_pair(this_grateid, origin_pipe_cageid, fds, kernel_pipe_vector);
+            return -(EFAULT as i64);
         }
         
         argcages[0] = origin_pipe_cageid;
     }
 
     if should_socketpair {
-        let ksv_1 = kernel_socket_vector[0];
-        let ksv_2 = kernel_socket_vector[1];
-        let vsv_1 =
-            fdtables::get_unused_virtual_fd(arg1cage, FDKIND_KERNEL, ksv_1 as u64, should_cloexec, 0).unwrap();
-        let vsv_2 =
-            fdtables::get_unused_virtual_fd(arg1cage, FDKIND_KERNEL, ksv_2 as u64, should_cloexec, 0).unwrap();
-        
-        let fds: [i32; 2] = [vsv_1 as i32, vsv_2 as i32];
-        
-        match copy_data_between_cages(
+        let fds = match alloc_vfd_pair(this_grateid, arg1cage, kernel_socket_vector, should_cloexec) {
+            Ok(fds) => fds,
+            Err(errno) => return errno,
+        };
+
+        if copy_data_between_cages(
             this_grateid, origin_socket_cageid,
             fds.as_ptr() as u64, this_grateid,
             origin_socket_vector_ptr, origin_socket_cageid,
             8, 0, // 2 x i32 = 8 bytes
-        ) {
-            Ok(_) => {}
-            Err(e) => panic!("[fd translate] copy socketpair fds back to cage failed: {:?}", e),
+        ).is_err() {
+            release_vfd_pair(this_grateid, arg1cage, fds, kernel_socket_vector);
+            return -(EFAULT as i64);
         }
         argcages[0] = origin_socket_cageid;
     }
@@ -622,14 +665,13 @@ fn fd_translation_handler_impl(
                 pollfd.fd = *original_fd;
             }
 
-            match copy_data_between_cages(
+            if copy_data_between_cages(
                 this_grateid, pollfd_cageid,
                 pollfds.as_ptr() as u64, this_grateid,
                 origin_pollfds_ptr, pollfd_cageid,
                 pollfd_bytes, 0,
-            ) {
-                Ok(_) => {}
-                Err(e) => panic!("[fd translate] copy pollfds back to cage failed: {:?}", e),
+            ).is_err() {
+                return -(EFAULT as i64);
             }
         }
     }
@@ -648,36 +690,33 @@ fn fd_translation_handler_impl(
         }
 
         if have_r {
-            match copy_data_between_cages(
+            if copy_data_between_cages(
                 this_grateid, select_cageid,
                 out_r.as_ptr() as u64, this_grateid,
                 v_read, select_cageid,
                 FD_SET_BYTES as u64, 0,
-            ) {
-                Ok(_) => {}
-                Err(e) => panic!("[fd translate] copy select out_read back to cage failed: {:?}", e),
+            ).is_err() {
+                return -(EFAULT as i64);
             }
         }
         if have_w {
-            match copy_data_between_cages(
+            if copy_data_between_cages(
                 this_grateid, select_cageid,
                 out_w.as_ptr() as u64, this_grateid,
                 v_write, select_cageid,
                 FD_SET_BYTES as u64, 0,
-            ) {
-                Ok(_) => {}
-                Err(e) => panic!("[fd translate] copy select out_write back to cage failed: {:?}", e),
+            ).is_err() {
+                return -(EFAULT as i64);
             }
         }
         if have_e {
-            match copy_data_between_cages(
+            if copy_data_between_cages(
                 this_grateid, select_cageid,
                 out_e.as_ptr() as u64, this_grateid,
                 v_except, select_cageid,
                 FD_SET_BYTES as u64, 0,
-            ) {
-                Ok(_) => {}
-                Err(e) => panic!("[fd translate] copy select out_except back to cage failed: {:?}", e),
+            ).is_err() {
+                return -(EFAULT as i64);
             }
         }
     }
