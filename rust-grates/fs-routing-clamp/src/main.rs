@@ -1,27 +1,22 @@
 //! FS Routing Clamp
 //!
 //! A meta-grate that selectively routes syscalls to clamped grates based on a
-//! path-prefix condition. This interposes on register_handler, exec, fork, and
-//! exit to dynamically build routing tables and conditionally dispatch syscalls.
+//! path-prefix condition. Its handlers sit in front of the program and decide,
+//! call by call, whether the clamped grates see it.
 //!
 //! Usage: fs-routing-clamp --prefix /tmp %{ imfs-grate strace-grate %} python
 
 mod handlers;
 mod helpers;
 
-use core::ffi::{c_char, c_void};
-use std::ffi::CString;
-use std::ptr;
+use grate_rs::clamp::{self, ClampBuilder};
 
-use grate_rs::getcageid;
-
-use grate_rs::constants::mman::*;
-use grate_rs::ffi::*;
+use crate::helpers::FS_CALLS;
 
 struct NamespaceConfig {
     /// The path prefix condition (e.g., "/tmp").
     prefix: String,
-    /// The full exec chain: [clamped_grates..., "%}", unclamped_argv...].
+    /// Everything after `%{`: [clamped_grates..., "%}", program, args...].
     exec_chain: Vec<String>,
     /// Whether internal logging is enabled.
     log_enabled: bool,
@@ -76,8 +71,7 @@ fn parse_argv(args: Vec<String>) -> Result<NamespaceConfig, String> {
         return Err("missing %{ ... %} block".into());
     }
 
-    // Everything from here is the exec chain (clamped args, %}, unclamped args).
-    // The exec chain is passed as-is to the first clamped grate.
+    // Everything from here is the clamped block, its %}, and the program.
     let exec_chain: Vec<String> = args[i..].to_vec();
 
     if !exec_chain.contains(&"%}".to_string()) {
@@ -91,25 +85,11 @@ fn parse_argv(args: Vec<String>) -> Result<NamespaceConfig, String> {
     })
 }
 
-unsafe fn mmap_shared<T>() -> *mut T {
-    let ptr = unsafe {
-        mmap(
-            ptr::null_mut(),
-            std::mem::size_of::<T>(),
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED | MAP_ANON,
-            -1,
-            0,
-        )
-    };
-    if ptr == MAP_FAILED {
-        log_error!("mmap failed");
-        std::process::exit(-1);
-    }
-    ptr as *mut T
-}
-
 fn main() {
+    // The clamp starts this binary again as the launcher of its program. That copy never
+    // gets here.
+    clamp::launch_if_requested();
+
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     if args.is_empty() {
@@ -127,86 +107,20 @@ fn main() {
         }
     };
 
-    let prefix = config.prefix;
-    let exec_chain = config.exec_chain;
-    let log_enabled = config.log_enabled;
+    log!("prefix={}, exec_chain={:?}", config.prefix, config.exec_chain);
 
-    log!("prefix={}, exec_chain={:?}", prefix, exec_chain);
+    helpers::init_globals(config.prefix, config.log_enabled);
 
-    // Initialize global state.
-    let ns_cage_id = getcageid();
-    helpers::init_globals(ns_cage_id, prefix, log_enabled);
-
-    // Prepare the exec chain as C strings.
-    let cstrings: Vec<CString> = exec_chain
-        .iter()
-        .map(|s| CString::new(s.as_str()).unwrap())
-        .collect();
-    let mut c_argv: Vec<*const c_char> = cstrings.iter().map(|s| s.as_ptr()).collect();
-    c_argv.push(ptr::null());
-    let path = c_argv[0];
-
-    // Allocate shared semaphore for synchronization.
-    let sem: *mut sem_t = unsafe { mmap_shared::<sem_t>() };
-    if unsafe { sem_init(sem, 1, 0) } < 0 {
-        log_error!("sem_init failed");
-        std::process::exit(-1);
-    }
-
-    // Fork the child cage.
-    let child_pid = unsafe { fork() };
-    if child_pid < 0 {
-        log_error!("fork failed");
-        std::process::exit(-1);
-    }
-
-    if child_pid == 0 {
-        // Wait until parent has registered lifecycle handlers.
-        unsafe { sem_wait(sem) };
-
-        // Exec the first clamped grate (or %} if no clamped grates).
-        let ret = unsafe { execv(path, c_argv.as_ptr()) };
-        if ret < 0 {
-            log_error!("execv failed");
+    // Every call in FS_CALLS from the program comes to the clamp first.
+    let mut builder = ClampBuilder::new()
+        .on_start(handlers::program_start)
+        .on_fork(handlers::program_fork)
+        .on_exit(handlers::program_exit);
+    for syscall_nr in FS_CALLS {
+        if let Some(handler) = handlers::get_ns_handler(syscall_nr) {
+            builder = builder.route(syscall_nr, handler);
         }
-        std::process::exit(-1);
     }
 
-    let child_cage_id = child_pid as u64;
-
-    log!(
-        "forked child cage {} (ns_cage={})",
-        child_cage_id,
-        ns_cage_id
-    );
-
-    // Mark the child cage as clamped, initialize fdtable entry.
-    helpers::register_clamped_cage(child_cage_id);
-    fdtables::init_empty_cage(child_cage_id);
-
-    // Register stdin/out/err for the child cage.
-    for fd in 0..3u64 {
-        let _ = fdtables::get_specific_virtual_fd(child_cage_id, fd, 0, fd, false, 0);
-    }
-
-    // Register lifecycle handlers on the child cage.
-    handlers::register_lifecycle_handlers(child_cage_id);
-
-    // Signal the child to proceed.
-    unsafe { sem_post(sem) };
-
-    // Wait for child to exit.
-    let mut status: i32 = 0;
-    let ret = unsafe { waitpid(-1, &mut status as *mut i32, 0) };
-    log!("child {} exited with status {}", ret, status);
-
-    // Cleanup.
-    unsafe {
-        sem_destroy(sem);
-        munmap(sem as *mut c_void, std::mem::size_of::<sem_t>());
-    }
-
-    let exit_code = (status >> 8) & 0xff;
-    log!("exiting with {}", exit_code);
-    std::process::exit(exit_code);
+    builder.run(config.exec_chain);
 }
