@@ -734,9 +734,13 @@ pub extern "C" fn handle_recvmsg(
 //  Threading handlers
 // =====================================================================
 
-/// clone(flags, stack, parent_tid, child_tid, tls)
+/// clone3. Since lind-wasm #1434 fork arrives as this number instead of SYS_CLONE (56);
+/// grate-rs has no constant for it yet.
+pub const SYS_CLONE3: u64 = 435;
+
+/// clone(flags, stack, parent_tid, child_tid, tls), registered for SYS_CLONE and SYS_CLONE3.
 /// Only counts as a new event/thread if CLONE_VM is set.
-pub extern "C" fn handle_clone(
+pub extern "C" fn handle_clone<const NR: u64>(
     grate_cageid: u64,
     arg1: u64, arg1cage: u64,
     arg2: u64, arg2cage: u64,
@@ -755,7 +759,7 @@ pub extern "C" fn handle_clone(
     }
 
     let ret = forward(
-        SYS_CLONE, grate_cageid,
+        NR, grate_cageid,
         arg1, arg1cage, arg2, arg2cage, arg3, arg3cage,
         arg4, arg4cage, arg5, arg5cage, arg6, arg6cage,
     );
